@@ -7,15 +7,15 @@
 推荐先关闭 Steam，然后以当前桌面用户执行：
 
 ```bash
-git clone git@github.com:m1000-proton/steam-arm64-installer.git
+git clone https://github.com/m1000-proton/steam-arm64-installer.git
 cd steam-arm64-installer
 ./steam-install-linux-aarch64
 ```
 
-如果尚未配置 SSH key，也可以使用已登录的 GitHub CLI 克隆：
+如果已经配置 GitHub SSH key，也可以使用：
 
 ```bash
-gh repo clone m1000-proton/steam-arm64-installer
+git clone git@github.com:m1000-proton/steam-arm64-installer.git
 cd steam-arm64-installer
 ./steam-install-linux-aarch64
 ```
