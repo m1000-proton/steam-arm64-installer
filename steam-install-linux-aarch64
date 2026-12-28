@@ -1,0 +1,125 @@
+#!/bin/sh
+# Install Valve's native ARM64 Steam public beta for a desktop user.
+set -eu
+
+executable="$0"
+case "$executable" in
+    */*) ;;
+    *) executable="$(command -v "$executable" 2>/dev/null || printf '%s' "$executable")" ;;
+esac
+script_dir="$(CDPATH= cd -- "$(dirname "$executable")" && pwd -P)"
+if [ -n "${STEAM_INSTALLER:-}" ]; then
+    INSTALLER="$STEAM_INSTALLER"
+elif [ -f "$script_dir/steam-install-linux-aarch64.py" ] && \
+     [ ! -L "$script_dir/steam-install-linux-aarch64.py" ]; then
+    INSTALLER="$script_dir/steam-install-linux-aarch64.py"
+else
+    INSTALLER="$script_dir/../lib/steam-arm64-installer/steam-install-linux-aarch64.py"
+fi
+
+case "${1:-}" in
+    -h|--help)
+        exec python3 "$INSTALLER" "$@"
+        ;;
+esac
+
+find_desktop_user() {
+    users=""
+    if command -v loginctl >/dev/null 2>&1; then
+        for session in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+            active="$(loginctl show-session "$session" -p Active 2>/dev/null | cut -d= -f2-)"
+            session_type="$(loginctl show-session "$session" -p Type 2>/dev/null | cut -d= -f2-)"
+            user="$(loginctl show-session "$session" -p Name 2>/dev/null | cut -d= -f2-)"
+            [ "$active" = yes ] || continue
+            case "$session_type" in
+                x11|wayland) ;;
+                *) continue ;;
+            esac
+            [ -n "$user" ] || continue
+            uid="$(id -u "$user" 2>/dev/null || true)"
+            [ -n "$uid" ] && [ "$uid" -ne 0 ] || continue
+            case " $users " in
+                *" $user "*) ;;
+                *) users="$users $user" ;;
+            esac
+        done
+        set -- $users
+        if [ "$#" -eq 1 ]; then
+            printf '%s\n' "$1"
+            return 0
+        fi
+        return 1
+    fi
+
+    count=0
+    found=""
+    for runtime_dir in /run/user/[0-9]*; do
+        [ -S "$runtime_dir/bus" ] || continue
+        uid="${runtime_dir##*/}"
+        [ "$uid" -ne 0 ] || continue
+        user="$(getent passwd "$uid" 2>/dev/null | awk -F: 'NR == 1 {print $1}')"
+        [ -n "$user" ] || continue
+        count=$((count + 1))
+        found="$user"
+    done
+    [ "$count" -eq 1 ] && printf '%s\n' "$found"
+}
+
+if [ "$(id -u)" -eq 0 ]; then
+    target_user=""
+    if [ -n "${STEAM_USER:-}" ]; then
+        target_user="$STEAM_USER"
+    elif [ -n "${SUDO_USER:-}" ]; then
+        sudo_uid="$(id -u "$SUDO_USER" 2>/dev/null || true)"
+        if [ -n "$sudo_uid" ] && [ "$sudo_uid" -ne 0 ]; then
+            target_user="$SUDO_USER"
+        fi
+    fi
+    if [ -z "$target_user" ]; then
+        target_user="$(find_desktop_user || true)"
+    fi
+    if [ -z "$target_user" ]; then
+        echo "Cannot determine a unique active desktop user." >&2
+        echo "Run as that user, use 'sudo -u <user>', or set STEAM_USER=<user>." >&2
+        exit 1
+    fi
+    target_home="$(getent passwd "$target_user" 2>/dev/null | awk -F: 'NR == 1 {print $6}')"
+    if [ -z "$target_home" ] || [ ! -d "$target_home" ]; then
+        echo "Target user's home directory was not found." >&2
+        exit 1
+    fi
+    target_data_home="$target_home/.local/share"
+    target_cache_home="$target_home/.cache"
+else
+    target_user="$(id -un)"
+    target_home="${HOME:?HOME is not set}"
+    target_data_home="${XDG_DATA_HOME:-$target_home/.local/share}"
+    target_cache_home="${XDG_CACHE_HOME:-$target_home/.cache}"
+fi
+
+target_steam_root="${STEAMROOT:-$target_data_home/Steam}"
+download_root="${STEAM_DOWNLOAD_DIR:-$target_cache_home/steam-arm64-install}"
+
+if [ -z "${STEAMROOT:-}" ] && [ "${STEAM_INSTALL_ALLOW_RUNNING:-0}" != 1 ] && \
+   command -v pgrep >/dev/null 2>&1 && \
+   pgrep -u "$target_user" -f -- "$target_steam_root/steamrtarm64/steam" >/dev/null 2>&1; then
+    echo "Steam is running for the target user. Close it before installing or updating." >&2
+    echo "Set STEAM_INSTALL_ALLOW_RUNNING=1 to override." >&2
+    exit 1
+fi
+
+if [ "$(id -u)" -eq 0 ]; then
+    exec runuser -u "$target_user" -- env \
+        HOME="$target_home" \
+        XDG_DATA_HOME="$target_data_home" \
+        XDG_CACHE_HOME="$target_cache_home" \
+        STEAMROOT="$target_steam_root" \
+        STEAM_DOWNLOAD_DIR="$download_root" \
+        python3 "$INSTALLER" "$@"
+fi
+
+export XDG_DATA_HOME="$target_data_home"
+export XDG_CACHE_HOME="$target_cache_home"
+export STEAMROOT="$target_steam_root"
+export STEAM_DOWNLOAD_DIR="$download_root"
+exec python3 "$INSTALLER" "$@"
